@@ -177,6 +177,7 @@ mod game {
             }
         }
         fn line(&mut self, s: &str) {
+            host::embed::log_line(s);
             if self.mode == LogMode::Off || (self.mode == LogMode::Waiting && self.buf.len() > LOG_WAIT_MAX) {
                 return;
             }
@@ -758,6 +759,18 @@ mod game {
     static OLD_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 
     unsafe extern "system" fn wheel_wndproc(hwnd: host::os::Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
+        if msg == host::os::WM_ACTIVATE {
+            camera::set_focused((wparam & 0xFFFF) != 0);
+        } else if msg == host::os::WM_SETFOCUS {
+            camera::set_focused(true);
+        } else if msg == host::os::WM_KILLFOCUS {
+            camera::set_focused(false);
+        }
+        // While a host overlay/panel owns input, release cursor state and leave mouse/wheel alone.
+        if host::embed::held_out() {
+            crate::confine::after(hwnd, msg);
+            return host::os::call_window_proc(OLD_WNDPROC.load(Ordering::Acquire), hwnd, msg, wparam, lparam);
+        }
         // The cursor: kept in the window, out while a menu is up, back when it closes (confine.rs);
         // over the game's picture the arrow in a menu, and none in play.
         crate::confine::before(hwnd, msg, wparam, lparam);
@@ -768,13 +781,6 @@ mod game {
         if msg == host::os::WM_SETCURSOR && crate::confine::set_cursor(hwnd, lparam) {
             crate::confine::after(hwnd, msg);
             return 1;
-        }
-        if msg == host::os::WM_ACTIVATE {
-            camera::set_focused((wparam & 0xFFFF) != 0);
-        } else if msg == host::os::WM_SETFOCUS {
-            camera::set_focused(true);
-        } else if msg == host::os::WM_KILLFOCUS {
-            camera::set_focused(false);
         }
         if msg == camera::WM_INPUT {
             camera::on_main_window_raw_input(lparam);
@@ -902,6 +908,9 @@ mod game {
 
     impl Controls {
         fn write_status(&mut self) {
+            if host::embed::is_embedded() && self.status_loads == 0 {
+                return;
+            }
             sys::write_file_atomic(&WidePath::join(&[&sys::exe_dir()], STATUS_FILE), self.status.as_bytes());
         }
 
@@ -1907,6 +1916,26 @@ mod game {
             native_mouse(k, now);
         }
         let focus = host::os::focused_window();
+        if host::embed::held_out() {
+            // Host overlay/panel owns input and the cursor: discard buffered mouse/wheel/clicks,
+            // keep cursor released, and skip driving actions while it is open.
+            let _ = WHEEL.swap(0, Ordering::Relaxed);
+            let _ = host::os::take_presses();
+            let _ = camera::take();
+            let _ = camera::take_moved();
+            crate::confine::sync_state(focus, false, false, now);
+            hooks::set_right_stick(None);
+            hooks::publish(&[]);
+            if now >= k.cfg_check_at {
+                k.cfg_check_at = now + 1000;
+                k.load_config(false);
+            }
+            if now >= k.status_at {
+                k.status_at = now + STATUS_EVERY_MS;
+                k.write_status();
+            }
+            return;
+        }
         camera::set_focused(focus.is_some());
         if let Some(h) = focus.filter(|_| !host::native::on()) {
             hook_wheel(h);
@@ -1983,7 +2012,7 @@ mod game {
             || table.0.iter().enumerate().any(|(c, &d)| d & KEY_DOWN != 0 && !spare(c));
         let auto = k.cfg.host_pad == config::HostPad::Auto;
         // SAFETY: the game image is mapped at `base`; seven bytes of its code.
-        let auto_ok = k.installed.pad
+        let auto_ok = (k.installed.pad || hooks::external_pad())
             && k.installed.input
             && auto
             && unsafe { core::slice::from_raw_parts((base + LISTENERS_STALE_READ.0) as *const u8, 7) } == LISTENERS_STALE_READ.1;
@@ -2141,6 +2170,7 @@ mod game {
             k.map_dragging = false;
         }
         k.map_open = on_map;
+        runtime::set_map_open(on_map);
         // Lockpick minigames (slim jim, hotwire, snap gun): open while the game reads their stick
         // actions (hooks.rs minigame_seen). The mouse is then a stick of its own: moved by the
         // mouse, held where it is left, inside the stick's circle; it drives the right-stick
@@ -3790,7 +3820,7 @@ mod game {
             k.log.line(&l);
         }
         // F11 / F8 (devtools.rs).
-        {
+        if host::embed::dev_hotkeys() {
             // LarpCity uses F7 to toggle first-person view.
             let f11 = focus.is_some() && table.0[0x7A] & KEY_DOWN != 0;
             let f8 = focus.is_some() && table.0[0x77] & KEY_DOWN != 0;
@@ -4206,6 +4236,9 @@ mod game {
             // The per-frame step runs from the game's input update (or its pad update) when that
             // hook is in (a timer tick came only 2-6 times a second, against 15-25 game frames).
             state.frame_driven = state.installed.input || state.installed.pad;
+            if host::embed::is_embedded() {
+                hooks::set_external_pad(true);
+            }
             let l = alloc::format!(
                 "FRAME per-frame step from {}",
                 if state.installed.input {
@@ -4222,6 +4255,7 @@ mod game {
             CONTROLS.set(Some(state));
             if driven {
                 hooks::set_frame_hook(Some(on_frame));
+                runtime::set_pad_taking(true);
             }
         true
     }
@@ -4390,6 +4424,25 @@ mod game {
             seen != 0 && crate::hooks::learn::frame().wrapping_sub(seen) <= 120
         }
 
+        static MAP_OPEN: AtomicBool = AtomicBool::new(false);
+        static PAD_TAKING: AtomicBool = AtomicBool::new(false);
+
+        pub(crate) fn set_map_open(open: bool) {
+            MAP_OPEN.store(open, Ordering::Relaxed);
+        }
+
+        pub(crate) fn map_open() -> bool {
+            MAP_OPEN.load(Ordering::Relaxed)
+        }
+
+        pub(crate) fn set_pad_taking(taking: bool) {
+            PAD_TAKING.store(taking, Ordering::Release);
+        }
+
+        pub(crate) fn pad_taking() -> bool {
+            PAD_TAKING.load(Ordering::Acquire)
+        }
+
         /// Starts the controls once (from a game thread, after the game's start-up code ran).
         pub fn start() -> bool {
             if STARTED.swap(true, Ordering::AcqRel) {
@@ -4404,6 +4457,56 @@ mod game {
                 SLOW_AT.store(now + 250, Ordering::Relaxed);
                 slow_tick(host::game::gameplay_fov(), k);
             }
+        }
+    }
+
+    /// Host-facing pad bridge for native-renderer hosts whose own input engine replaces `update_pad`
+    /// directly instead of letting the game's stock pad-writer call sites run.
+    pub mod pad {
+        use super::{hooks, runtime};
+
+        /// Returns `true` once truekeys controls are installed and taking pad updates.
+        pub fn takes() -> bool {
+            runtime::pad_taking()
+        }
+
+        /// Writes a controller button through truekeys' suppression/host-pad rules.
+        ///
+        /// # Safety
+        /// `device` must be a valid game pad object passed to the engine's `update_pad`.
+        pub unsafe fn button(device: *mut u8, index: u32, raw: u32) {
+            hooks::call_write_button(device, index, raw);
+        }
+
+        /// Writes a controller trigger (`axis`: 0 = left, 1 = right) through truekeys' rules.
+        ///
+        /// # Safety
+        /// `device` must be a valid game pad object passed to the engine's `update_pad`.
+        pub unsafe fn trigger(device: *mut u8, axis: u32, raw: f32, dz: f32, limit: f32) {
+            hooks::call_write_trigger(device, axis, raw, dz, limit);
+        }
+
+        /// Writes left and right controller sticks through truekeys' rules.
+        ///
+        /// # Safety
+        /// `device` must be a valid game pad object passed to the engine's `update_pad`.
+        pub unsafe fn sticks(device: *mut u8, left: [f32; 2], right: [f32; 2]) {
+            hooks::call_write_sticks(device, left, right);
+        }
+
+        /// Signals that the host synthesized a button press on the player's behalf (e.g. start screen).
+        pub fn pressed_for_the_player() {
+            hooks::notify_host_pad_pressed();
+        }
+
+        /// Returns `true` while truekeys sees the world map open.
+        pub fn map_open() -> bool {
+            runtime::map_open()
+        }
+
+        /// Notifies cursor confinement that a host overlay/panel opened or closed.
+        pub fn panel_changed(hwnd: *mut core::ffi::c_void) {
+            crate::confine::panel_changed(hwnd);
         }
     }
 

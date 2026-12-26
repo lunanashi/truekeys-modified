@@ -1,5 +1,6 @@
 //! The memory functions the compiler expects (no C runtime is linked). The loops use volatile
 //! accesses so LLVM can't turn them back into calls to themselves. Signatures are the C runtime's.
+#![cfg(not(feature = "embedded"))]
 
 use core::ffi::c_void;
 

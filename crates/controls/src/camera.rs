@@ -159,7 +159,7 @@ pub fn raw_thread_status() -> (u8, i32) {
 
 unsafe extern "system" fn raw_wndproc(hwnd: host::os::Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
     if msg == WM_INPUT {
-        if RAW_FOCUSED.load(Ordering::Relaxed) {
+        if RAW_FOCUSED.load(Ordering::Relaxed) && !host::embed::held_out() {
             on_raw_input(lparam);
             RAW_THREAD_EVENTS.fetch_add(1, Ordering::Relaxed);
         }
@@ -551,12 +551,24 @@ unsafe extern "system" fn look_pull(block: usize, flag: usize) -> u64 {
             }
         }
     }
-    // Off (menus, the weapon wheel's pointer): the mod's step has the mouse.
+    let engine_ms = core::ptr::read_volatile((base + ENGINE_TIME_MS) as *const u32);
+    if let Some(cam) = host::embed::camera() {
+        (cam.looked)(block, engine_ms);
+    }
+    // Off (menus, the weapon wheel's pointer, or a host overlay): the mod's step/host has the mouse.
+    if host::embed::held_out() {
+        let (dx, dy) = take();
+        if dx != 0 || dy != 0 {
+            if let Some(cam) = host::embed::camera() {
+                (cam.dropped)();
+            }
+        }
+        return r;
+    }
     if !NATIVE_ON.load(Ordering::Relaxed) {
         return r;
     }
     let now = host::sys::now_us();
-    let engine_ms = core::ptr::read_volatile((base + ENGINE_TIME_MS) as *const u32);
     let last_us = LATCH_US.load(Ordering::Relaxed);
     let last_block = LATCH_BLOCK.load(Ordering::Relaxed);
     let last_ms = LATCH_ENGINE_MS.load(Ordering::Relaxed);
@@ -566,14 +578,28 @@ unsafe extern "system" fn look_pull(block: usize, flag: usize) -> u64 {
     } else {
         // Counts gathered while no camera asked (a pause, a cutscene) are dropped, not turned
         // into a jump.
-        let (dx, dy) = take();
-        let (dx, dy) = if dt > 250_000 { (0, 0) } else { (dx, dy) };
+        let (raw_dx, raw_dy) = take();
+        let (dx, dy) = if dt > 250_000 {
+            if raw_dx != 0 || raw_dy != 0 {
+                if let Some(cam) = host::embed::camera() {
+                    (cam.dropped)();
+                }
+            }
+            (0, 0)
+        } else {
+            (raw_dx, raw_dy)
+        };
         LATCH_BLOCK.store(block, Ordering::Relaxed);
         LATCH_US.store(now, Ordering::Relaxed);
         LATCH_ENGINE_MS.store(engine_ms, Ordering::Relaxed);
         LATCH_DELTA.set(dx, dy);
         LOOK_DX.fetch_add(dx, Ordering::Relaxed);
         LOOK_DY.fetch_add(dy, Ordering::Relaxed);
+        if dx != 0 || dy != 0 {
+            if let Some(cam) = host::embed::camera() {
+                (cam.counts)(dx, dy);
+            }
+        }
         (dx, dy)
     };
     if dx == 0 && dy == 0 {
@@ -586,8 +612,12 @@ unsafe extern "system" fn look_pull(block: usize, flag: usize) -> u64 {
         if z.is_finite() && (0.02..=2.0).contains(&z) { z } else { 1.0 }
     };
     let ydir = if NATIVE_INVERT.load(Ordering::Relaxed) { 1.0 } else { -1.0 };
-    let dh = -(dx as f32) * scale * zoom(0x30);
-    let dp = ydir * dy as f32 * scale * zoom(0x34) * f32::from_bits(NATIVE_Y_FACTOR.load(Ordering::Relaxed));
+    let (kx, ky) = (scale * zoom(0x30), -ydir * scale * zoom(0x34) * f32::from_bits(NATIVE_Y_FACTOR.load(Ordering::Relaxed)));
+    let dh = -(dx as f32) * kx;
+    let dp = ydir * dy as f32 * (scale * zoom(0x34) * f32::from_bits(NATIVE_Y_FACTOR.load(Ordering::Relaxed)));
+    if let Some(cam) = host::embed::camera() {
+        (cam.taken)([kx, ky]);
+    }
     for (o, d) in [(0usize, dh), (4, dp)] {
         let p = b.add(o).cast::<f32>();
         let cur = p.read_unaligned();

@@ -145,6 +145,10 @@ pub fn set_enabled(on: bool) {
 /// written until [`set_enabled`].
 pub fn open() {
     T0.store(win::now_ms(), Ordering::Relaxed);
+    if let Some(dir) = crate::embed::config_dir() {
+        set_path(&dir);
+        return;
+    }
     let gmfn = win::GET_MODULE_FILE_NAME_W.get();
     if gmfn == 0 {
         return;
@@ -190,6 +194,7 @@ pub fn line(args: core::fmt::Arguments<'_>) {
     let t = win::now_ms().saturating_sub(T0.load(Ordering::Relaxed));
     let _ = write!(buf, "{:>6}.{:03} ", t / 1000, t % 1000);
     let _ = buf.write_fmt(args);
+    let line_len = buf.n;
     let _ = buf.write_str("\n");
     {
         let mut early = EARLY.lock();
@@ -199,6 +204,9 @@ pub fn line(args: core::fmt::Arguments<'_>) {
         early.n += take;
     }
     write(HANDLE.load(Ordering::Acquire), &buf.b[..buf.n]);
+    if let Ok(s) = core::str::from_utf8(&buf.b[..line_len]) {
+        crate::embed::log_line(s);
+    }
     let ods = win::OUTPUT_DEBUG_STRING_A.get();
     if ods != 0 {
         let mut z = buf;

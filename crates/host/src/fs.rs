@@ -15,9 +15,9 @@ const OPEN_EXISTING: u32 = 3;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 const INVALID: usize = usize::MAX;
 
-/// Finds the game's folder (call once, after win::init).
+/// Finds the game's folder (or the host-provided folder when embedded; call once, after win::init).
 pub fn init() {
-    let dir = crate::sys::exe_dir();
+    let dir = crate::embed::config_dir().unwrap_or_else(crate::sys::exe_dir);
     crate::log::settle(&dir);
     if !dir.is_empty() {
         *DIR.lock() = dir;

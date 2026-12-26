@@ -8,7 +8,7 @@
 //!
 //! Written from the public PE / Win32 documentation; no third-party code.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(all(not(test), not(feature = "embedded")), no_std)]
 
 extern crate alloc;
 
@@ -17,21 +17,50 @@ extern crate alloc;
 mod config;
 mod glyphs;
 mod icons;
-#[cfg(all(any(feature = "standin", feature = "pengvin"), not(test)))]
+#[cfg(all(any(feature = "standin", feature = "pengvin"), not(test), not(feature = "embedded")))]
 mod standin;
 
-use truekeys_host::{fs, hook, hooks, lock, log, win};
+pub use truekeys_host::embed::{CameraHooks, HostConfig};
+use truekeys_host::{embed, fs, hook, hooks, lock, log, win};
 
-#[cfg(not(test))]
+#[cfg(all(not(test), not(feature = "embedded")))]
 #[global_allocator]
 static HEAP: truekeys_host::heap::Heap = truekeys_host::heap::Heap;
 
 /// The game's import directory as the original exe's header had it; truekeys-patch writes it here.
+#[cfg(not(feature = "embedded"))]
 #[no_mangle]
 pub static mut TRUEKEYS_IMPORT_DIR: [u32; 2] = [0, 0];
 
+/// Starts truekeys when linked into a native-renderer host (`--features embedded`).
+///
+/// The host supplies its config/log folder, overlay hold callback, log sink, optional camera
+/// telemetry callbacks, and optional embedded `input_icons_truekeys.gfx` bytes via [`HostConfig`].
+/// Controls start on the game's first UI file lookup, on a game thread.
+///
+/// # Safety
+/// `image_base` must be the mapped supported game image, before any game thread runs.
+pub unsafe fn start_embedded(image_base: usize, config: HostConfig) -> bool {
+    embed::set(config);
+    if !hooks::set_game_base(image_base) {
+        return false;
+    }
+    win::init(image_base, (0, 0));
+    log::open();
+    log::line(format_args!("truekeys-runtime {} started (embedded), image at {image_base:#x}", env!("CARGO_PKG_VERSION")));
+    if !win::report() {
+        log::line(format_args!("windows functions missing; the runtime stays off"));
+        log::set_enabled(true);
+        return false;
+    }
+    fs::init();
+    glyphs::install(image_base);
+    true
+}
+
 /// Called by the entry stub truekeys-patch adds, with the image's base address, before the game's own
 /// entry point.
+#[cfg(not(feature = "embedded"))]
 #[no_mangle]
 pub extern "system" fn truekeys_start(image_base: usize) {
     if !hooks::set_game_base(image_base) {
@@ -75,6 +104,7 @@ pub extern "system" fn truekeys_start(image_base: usize) {
 /// Whether PengVIn's own keyboard mode and its key prompts are in the game's code: it puts both in
 /// before truekeys starts. Two places it changes, against the stock bytes: the start of the
 /// function that binds an action's keys, and of the one that gives a button's icon.
+#[cfg(not(feature = "embedded"))]
 unsafe fn host_keyboard_mode(base: usize) -> (bool, bool) {
     const BIND_ACTION: (usize, [u8; 8]) = (0x001D_67C0, [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54]);
     const BUTTON_ICON: (usize, [u8; 8]) = (0x01B4_E7C0, [0x41, 0x89, 0xC9, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF]);
@@ -89,7 +119,7 @@ pub(crate) fn start_controls() {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), not(feature = "embedded")))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     log::line(format_args!("PANIC: {info}"));

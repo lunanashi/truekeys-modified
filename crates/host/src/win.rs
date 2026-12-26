@@ -306,7 +306,11 @@ pub unsafe fn init(image_base: usize, import_dir: (u32, u32)) {
         crate::native::init(imported(image_base, "GetModuleHandleW"), imported(image_base, "GetProcAddress"));
     }
     for f in FROM_GAME {
-        f.addr.store(imported(image_base, f.name), Ordering::Relaxed);
+        let addr = imported(image_base, f.name);
+        // When embedded in a native host, the host may have stripped or rewritten the game's IAT;
+        // fall back to the loaded system modules so core timers/memory/debug helpers still resolve.
+        let addr = if addr == 0 && crate::embed::is_embedded() { system(f.name) } else { addr };
+        f.addr.store(addr, Ordering::Relaxed);
     }
     for f in FROM_SYSTEM {
         f.addr.store(system(f.name), Ordering::Relaxed);

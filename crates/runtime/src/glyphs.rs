@@ -330,9 +330,15 @@ pub unsafe fn install(base: usize) {
         caps: alloc::collections::BTreeMap::new(),
         logged_tokens: Vec::new(),
     };
-    match fs::read(LIBRARY, 16 << 20) {
-        Some(lib) if lib.starts_with(b"GFX") || lib.starts_with(b"CFX") || lib.starts_with(b"FWS") => {
-            let lib: &'static [u8] = alloc::boxed::Box::leak(lib.into_boxed_slice());
+    let loaded_lib: Option<(&'static [u8], &'static str)> = match truekeys_host::embed::icon_library() {
+        Some(bytes) => Some((bytes, "embedded")),
+        None => fs::read(LIBRARY, 16 << 20).map(|lib| {
+            let leaked: &'static [u8] = alloc::boxed::Box::leak(lib.into_boxed_slice());
+            (leaked, LIBRARY)
+        }),
+    };
+    match loaded_lib {
+        Some((lib, source)) if lib.starts_with(b"GFX") || lib.starts_with(b"CFX") || lib.starts_with(b"FWS") => {
             let url = alloc::format!("memory:${:016X},{},0:truekeys_input_icons\0", lib.as_ptr() as usize, lib.len());
             st.url = Some(alloc::boxed::Box::leak(url.into_bytes().into_boxed_slice()));
             // An older library has no pictures for a controller in use: then the game's numbers stay.
@@ -340,9 +346,9 @@ pub unsafe fn install(base: usize) {
             PAD_PICTURES.store(lib.windows(class.len()).any(|w| w == class.as_bytes()), Ordering::Relaxed);
             let class = alloc::format!("Main_Button_{}", icons::ZQSD_BASE + 12);
             ZQSD_PICTURES.store(lib.windows(class.len()).any(|w| w == class.as_bytes()), Ordering::Relaxed);
-            log::line(format_args!("library: {LIBRARY} loaded ({} bytes), {} keycaps", lib.len(), st.keycaps.len()));
+            log::line(format_args!("library: {source} loaded ({} bytes), {} keycaps", lib.len(), st.keycaps.len()));
         }
-        Some(_) => log::line(format_args!("library: {LIBRARY} is not a movie; the game's is used")),
+        Some((_, source)) => log::line(format_args!("library: {source} is not a movie; the game's is used")),
         None => log::line(format_args!("library: no {LIBRARY}; the game's is used")),
     }
     refresh(&mut st);

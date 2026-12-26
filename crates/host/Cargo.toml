@@ -10,3 +10,5 @@ publish.workspace = true
 # Test builds only: every hook goes through a jump stub in the game image, as when the DLL is
 # loaded out of a call's reach (hook.rs reach).
 force-stubs = []
+# Linked into a native-renderer host (no CRT symbol replacements; host supplies callbacks via embed).
+embedded = []

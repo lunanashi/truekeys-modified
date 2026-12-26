@@ -8,7 +8,7 @@ publish.workspace = true
 
 [lib]
 name = "truekeys_runtime"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [features]
 # Build the runtime as a stand-in for the game's FidelityFX loader DLL (`amd_fidelityfx_loader_xbox.dll`):
@@ -20,6 +20,8 @@ standin = []
 pengvin = []
 # Test builds only: every hook through a jump stub (truekeys-host force-stubs).
 force-stubs = ["truekeys-host/force-stubs"]
+# Linked into a native-renderer host (no allocator, panic handler, CRT replacements or stand-in DLL).
+embedded = ["truekeys-host/embedded", "truekeys-controls/embedded"]
 
 [dependencies]
 truekeys-host = { path = "../host" }

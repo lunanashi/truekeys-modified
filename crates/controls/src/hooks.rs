@@ -617,6 +617,51 @@ fn host_pad_seen() {
     HOST_PAD_SEEN.store(1, Ordering::Relaxed);
 }
 
+/// Signals synthetic pad input from a host (e.g. auto-confirming a start screen) so `host_pad = auto`
+/// switches device state consistently.
+pub fn notify_host_pad_pressed() {
+    host_pad_seen();
+}
+
+static EXTERNAL_PAD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Marks whether a native host replaces `update_pad` itself and calls `truekeys_controls::pad::*`
+/// instead of relying on the stock pad-writer call sites.
+pub fn set_external_pad(on: bool) {
+    EXTERNAL_PAD.store(on, Ordering::Release);
+}
+
+pub fn external_pad() -> bool {
+    EXTERNAL_PAD.load(Ordering::Acquire)
+}
+
+/// Direct pad-writer entry points for a native host that replaces `update_pad` itself.
+pub(crate) unsafe fn call_write_button(device: *mut u8, index: u32, raw: u32) {
+    if BASE.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    write_button(device, index, raw);
+}
+
+pub(crate) unsafe fn call_write_trigger(device: *mut u8, axis: u32, raw: f32, dz: f32, limit: f32) {
+    if BASE.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    match axis {
+        0 => write_left_trigger(device, axis, raw, dz, limit),
+        1 => write_right_trigger(device, axis, raw, dz, limit),
+        _ => {}
+    }
+}
+
+pub(crate) unsafe fn call_write_sticks(device: *mut u8, left: [f32; 2], right: [f32; 2]) {
+    if BASE.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    write_left_stick(device, left[0], left[1]);
+    write_right_stick(device, right[0], right[1]);
+}
+
 pub fn take_host_pad_seen() -> bool {
     HOST_PAD_SEEN.swap(0, Ordering::Relaxed) != 0
 }

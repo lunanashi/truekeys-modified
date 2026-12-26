@@ -204,6 +204,7 @@ mod window {
     /// The mouse pressed the window's frame: free until it is back over the game's picture.
     static FRAME: AtomicBool = AtomicBool::new(false);
     static LAST_INPUT: AtomicU64 = AtomicU64::new(0);
+    static OVERLAY_HELD: AtomicBool = AtomicBool::new(false);
     static FOCUS: host::lock::Lock<Refocus> = host::lock::Lock::new(Refocus::new());
 
     /// Updates `PLAY` and `WANT_OUT` from the game thread and wakes the window thread immediately
@@ -211,12 +212,14 @@ mod window {
     pub fn sync_state(hwnd: Option<Hwnd>, play: bool, want_out: bool, now_ms: u64) {
         let prev_play = PLAY.swap(play, Relaxed);
         let prev_want = WANT_OUT.swap(want_out, Relaxed);
+        let overlay = host::embed::held_out();
+        let prev_overlay = OVERLAY_HELD.swap(overlay, Relaxed);
         if host::native::on() {
             return;
         }
         let Some(h) = hwnd else { return };
-        let mut wake = prev_play != play || prev_want != want_out;
-        if !wake && play && !want_out && !FRAME.load(Relaxed) && !MODAL.load(Relaxed) {
+        let mut wake = prev_play != play || prev_want != want_out || prev_overlay != overlay;
+        if !overlay && !wake && play && !want_out && !FRAME.load(Relaxed) && !MODAL.load(Relaxed) {
             let last = LAST_WATCH_MS.load(Relaxed);
             if now_ms.saturating_sub(last) >= 250 {
                 LAST_WATCH_MS.store(now_ms, Relaxed);
@@ -228,6 +231,16 @@ mod window {
         if wake {
             let _ = os::post_message_w(h, WM_APP_SYNC_CURSOR, 0, 0);
         }
+    }
+
+    /// Notifies cursor confinement when a host overlay/panel opened or closed.
+    pub fn panel_changed(hwnd: Hwnd) {
+        if host::native::on() || hwnd.is_null() {
+            return;
+        }
+        let overlay = host::embed::held_out();
+        OVERLAY_HELD.store(overlay, Relaxed);
+        let _ = os::post_message_w(hwnd, WM_APP_SYNC_CURSOR, 0, 0);
     }
 
     const WM_ACTIVATE: u32 = 0x0006;
@@ -352,6 +365,12 @@ mod window {
     }
 
     fn check(hwnd: Hwnd) {
+        if host::embed::held_out() {
+            OVERLAY_HELD.store(true, Relaxed);
+            let_go();
+            return;
+        }
+        OVERLAY_HELD.store(false, Relaxed);
         if FOCUS.lock().away || !os::in_front(hwnd) || MODAL.load(Relaxed) {
             return;
         }

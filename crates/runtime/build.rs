@@ -5,10 +5,14 @@ fn main() {
     if !std::env::var("TARGET").is_ok_and(|t| t.contains("windows-msvc")) {
         return;
     }
+    let on = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
+    if on("EMBEDDED") {
+        // Linked into a native-renderer host as an rlib: use the host's CRT/entry/allocator.
+        return;
+    }
     // Freestanding: no C runtime or default libraries; relocatable (the patcher places it).
     println!("cargo:rustc-cdylib-link-arg=/NODEFAULTLIB");
     println!("cargo:rustc-cdylib-link-arg=/DYNAMICBASE");
-    let on = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
     // The original DLL's exports, each a jump to the original (standin.rs).
     let exports: &[(&str, &str)] = match (on("STANDIN"), on("PENGVIN")) {
         (true, true) => panic!("one stand-in per build: standin or pengvin"),
